@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KachraSort — Physical AI waste-sorting cell · Cyberwave Cohort 3</title>
+<style>
+:root{--bg:#071018;--panel:#0d1b28;--line:#1d3548;--ink:#eaf4fb;--mut:#8fb0c4;--acc:#2ee6a8;--warn:#ffb454;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1000px 500px at 80% -10%,#123a4d,transparent),var(--bg);color:var(--ink);font:16px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1180px;margin:auto;padding:28px 20px 60px}
+h1{font-size:clamp(30px,5vw,52px);margin:0;letter-spacing:-.02em}h1 span{color:var(--acc)}
+.sub{color:var(--mut);max-width:760px}.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:4px 12px;color:var(--acc);font-size:13px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:18px;margin-top:22px}@media(max-width:860px){.grid{grid-template-columns:1fr}}
+.card{background:linear-gradient(180deg,#102334,#0b1a28);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 18px 50px #0008}
+canvas{width:100%;height:auto;display:block;border-radius:12px;background:#08141f}
+button{background:var(--acc);color:#04241a;border:0;border-radius:12px;padding:12px 20px;font-weight:700;cursor:pointer;font-size:15px}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:14px}
+.kpi{background:#0a1a29;border:1px solid var(--line);border-radius:14px;padding:12px;text-align:center}
+.kpi b{font-size:26px;display:block}.kpi small{color:var(--mut)}
+#log{height:330px;overflow:auto;font:13px/1.7 ui-monospace,Consolas,monospace}
+.sort{color:var(--acc)}.hold{color:var(--warn)}.rej{color:var(--bad)}
+.bin{display:flex;justify-content:space-between;border-bottom:1px dashed var(--line);padding:7px 0}
+.note{color:var(--mut);font-size:13px}code{color:var(--acc)}
+</style></head><body><div class="wrap">
+<div class="badge">Cyberwave Builders Program · Cohort 3 · Simulation Track</div>
+<h1>Kachra<span>Sort</span></h1>
+<p class="sub">A Physical AI waste-sorting cell for Indian municipalities. A camera perceives each item, the agent decides its stream, and an SO-101 arm twin on Cyberwave acts — except hazard and low-confidence items, which a hard safety gate holds for a human. Perceive → decide → act, with refusal built in.</p>
+<div class="row"><button id="run">▶ Run sorting shift</button>
+<button class="ghost" id="reset">Reset</button>
+<span class="note">Local simulation of the exact agent logic in <code>src/agent.py</code>. Live twin: <code>python src/cyberwave_adapter.py</code> (free Playground).</span></div>
+<div class="grid">
+<div class="card"><canvas id="cv" width="760" height="430"></canvas>
+<div class="kpis">
+<div class="kpi"><b id="kSeen">0</b><small>items seen</small></div>
+<div class="kpi"><b id="kSorted">0</b><small>sorted autonomously</small></div>
+<div class="kpi"><b id="kHold">0</b><small>held for human</small></div>
+<div class="kpi"><b id="kRate">—</b><small>autonomous rate</small></div></div></div>
+<div class="card"><h3 style="margin-top:0">Agent decisions</h3><div id="log"></div>
+<h3>Bins</h3><div id="bins"></div>
+<p class="note">Safety gate: hazard class (battery, medicine, e-waste) and confidence below 0.62 never get an autonomous pick. Unknown labels are rejected, arm stays home.</p></div>
+</div></div>
+<script>
+const BINS={organic:["GREEN · Wet",-52,"#2ee6a8"],plastic:["BLUE · Plastic",-18,"#4da3ff"],paper:["BLUE · Paper",14,"#7cc4ff"],metal:["GREY · Metal",46,"#b8c6d1"],glass:["AMBER · Glass",72,"#ffb454"],hazard:["RED · Hazard",-78,"#ff6b6b"]};
+const MAP={banana_peel:"organic",food_scrap:"organic",plastic_bottle:"plastic",plastic_bag:"plastic",newspaper:"paper",cardboard:"paper",tin_can:"metal",glass_bottle:"glass",battery:"hazard"};
+const SHIFT=[["banana_peel",.94,.22],["plastic_bottle",.91,.68],["newspaper",.88,.45],["tin_can",.86,.81],["glass_bottle",.90,.35],["battery",.97,.55],["plastic_bag",.51,.30],["cardboard",.93,.60],["food_scrap",.89,.18],["mystery_object",.99,.50]];
+const cv=document.getElementById('cv'),x=cv.getContext('2d');let counts={},seen=0,sorted=0,hold=0,armAngle=0,carry=null,timer=null;
+function draw(item){
+ x.clearRect(0,0,760,430);
+ x.fillStyle="#0a1e2e";x.fillRect(0,330,760,100);
+ x.fillStyle="#123146";x.fillRect(60,318,640,14); // belt
+ x.fillStyle="#8fb0c4";x.font="13px system-ui";x.fillText("CONVEYOR · camera frame",64,312);
+ Object.values(BINS).forEach(([name,ang,col],i)=>{const bx=70+i*112;x.fillStyle=col+"33";x.strokeStyle=col;x.lineWidth=2;
+  x.beginPath();x.roundRect(bx,352,96,58,10);x.fill();x.stroke();x.fillStyle=col;x.font="bold 11px system-ui";x.fillText(name.split("·")[1].trim().toUpperCase(),bx+10,378);
+  x.font="bold 18px system-ui";x.fillText(counts[Object.keys(BINS)[i]]||0,bx+10,400);});
+ const bx=380,by=318,a=(armAngle-90)*Math.PI/180,L1=120,L2=105;
+ const ex=bx+Math.cos(a)*L1,ey=by+Math.sin(a)*L1,a2=a+0.9,gx=ex+Math.cos(a2)*L2,gy=ey+Math.sin(a2)*L2;
+ x.strokeStyle="#eaf4fb";x.lineWidth=13;x.lineCap="round";x.beginPath();x.moveTo(bx,by);x.lineTo(ex,ey);x.lineTo(gx,gy);x.stroke();
+ x.fillStyle="#2ee6a8";[ [bx,by],[ex,ey] ].forEach(p=>{x.beginPath();x.arc(p[0],p[1],11,0,7);x.fill();});
+ x.strokeStyle="#ffb454";x.lineWidth=5;x.beginPath();x.moveTo(gx,gy);x.lineTo(gx-12,gy+20);x.moveTo(gx,gy);x.lineTo(gx+12,gy+20);x.stroke();
+ x.fillStyle="#8fb0c4";x.font="12px system-ui";x.fillText("SO-101 twin · shoulder_pan "+Math.round(armAngle)+"°",bx-70,by+28);
+ if(item){x.fillStyle="#ffd166";x.beginPath();x.roundRect(60+item[2]*640-26,272,52,40,9);x.fill();
+  x.fillStyle="#231a00";x.font="bold 10px system-ui";x.fillText(item[0].replace("_"," "),60+item[2]*640-24,296);}
+ if(carry){x.fillStyle="#ffd166";x.beginPath();x.roundRect(gx-20,gy+16,40,30,8);x.fill();}}
+function log(html){const el=document.getElementById('log');el.innerHTML+=html+"<br>";el.scrollTop=el.scrollHeight;}
+function bins(){document.getElementById('bins').innerHTML=Object.entries(BINS).map(([k,v])=>`<div class="bin"><span style="color:${v[2]}">● ${v[0]}</span><b>${counts[k]||0}</b></div>`).join('');}
+function kpis(){kSeen.textContent=seen;kSorted.textContent=sorted;kHold.textContent=hold;kRate.textContent=seen?Math.round(sorted/seen*100)+"%":"—";bins();}
+function animateTo(target,done){const step=()=>{armAngle+=(target-armAngle)*0.16;draw(current);if(Math.abs(target-armAngle)>1.2)requestAnimationFrame(step);else{armAngle=target;draw(current);done&&done();}};step();}
+let current=null,idx=0;
+function next(){
+ if(idx>=SHIFT.length){log("<b>Shift complete.</b> Hazard and uncertain items wait for a human. Nothing unsafe was picked.");draw(null);return;}
+ const [label,conf,fx]=SHIFT[idx++];current=[label,conf,fx];seen++;
+ const cls=MAP[label],aim=Math.round((fx-0.5)*2*45);
+ if(!cls){log(`<span class="rej">REJECT</span> ${label} — unknown label, arm stays home`);hold++;kpis();draw(current);timer=setTimeout(next,900);return;}
+ if(cls==="hazard"||conf<0.62){log(`<span class="hold">HOLD&nbsp;&nbsp;</span> ${label} (${Math.round(conf*100)}%) — ${cls==="hazard"?"hazard safety gate":"low confidence"}, human decides`);hold++;kpis();draw(current);timer=setTimeout(next,1100);return;}
+ log(`<span class="sort">SORT&nbsp;&nbsp;</span> ${label} (${Math.round(conf*100)}%) → ${BINS[cls][0]} · aim ${aim}°`);
+ animateTo(aim,()=>{carry=label;current=null;animateTo(BINS[cls][1],()=>{carry=null;counts[cls]=(counts[cls]||0)+1;sorted++;kpis();animateTo(0,()=>timer=setTimeout(next,350));});});
+ kpis();}
+document.getElementById('run').onclick=()=>{if(timer)clearTimeout(timer);idx=0;next();};
+document.getElementById('reset').onclick=()=>{clearTimeout(timer);counts={};seen=sorted=hold=idx=0;armAngle=0;carry=current=null;document.getElementById('log').innerHTML="";kpis();draw(null);};
+kpis();draw(null);
+</script></body></html>
